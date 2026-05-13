@@ -36,27 +36,6 @@ Combat, conversion, and survival follow deterministic and probabilistic rules in
 
 ---
 
-## Project Structure
-
-project/
-├── core/
-│   ├── state.py           # Game logic and rules
-│   ├── config.py          # Configuration dataclass
-│   ├── agent_base.py      # Abstract AI interface
-│   ├── random_agent.py    # Baseline random AI agent
-│   └── mcts_agent.py      # Placeholder for future MCTS
-│
-├── gui/
-│   ├── menu.py            # Main menu and mode selection
-│   ├── board.py           # Game board, events, AI integration
-│
-├── main.py                # Program entry point
-├── testmap2.xml           # Example map
-├── thetrap.xml            # Example map
-└── README.md
-
----
-
 ## Game Rules
 
 ### Movement

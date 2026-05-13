@@ -1,0 +1,208 @@
+\documentclass[a4paper,12pt]{article}
+\usepackage[utf8]{inputenc}
+\usepackage[T1]{fontenc}
+\usepackage[english]{babel}
+\usepackage{geometry}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{hyperref}
+\usepackage{titlesec}
+\usepackage{fancyhdr}
+\usepackage{float}
+
+% Configuration de la mise en page
+\geometry{hmargin=2.5cm,vmargin=2.5cm}
+\setlength{\parskip}{1em}
+\setlength{\parindent}{0pt}
+
+% En-tête et pied de page
+\pagestyle{fancy}
+\fancyhf{}
+\rhead{MetaAgent report}
+\lhead{Foundation of AI}
+\rfoot{\thepage}
+
+% Titre et Auteurs
+\title{
+    \vspace{2cm}
+    \textbf{\Huge MetaAgent} \\
+    \vspace{0.5cm}
+    \Large Report \\
+    \vspace{2cm}
+    \large "Vampires vs. Werewolves" tournament
+}
+\author{
+    Elora Drouilhet \\
+    Henri Bonamy \\
+    Ali Dor \\
+    Sayarnil Ganguly
+}
+\date{December 21, 2025}
+
+\begin{document}
+
+\maketitle
+\thispagestyle{empty}
+\newpage
+
+\begin{abstract}
+\noindent This report details the architecture, algorithmic choices and implementation challenges of our \textbf{MetaAgent V5.2.68}, an Artificial Intelligence designed for the "Vampires vs. Werewolves" tournament.
+
+V5.2.68 utilizes a hybrid architecture combining a Finite State Machine (FSM) for high-level phase detection with an iterative deepening Alpha-Beta search for tactical execution. A significant portion of the development focused on tuning the heuristic reward function to balance greedy harvesting against aggressive combat using a tiered priority system.
+
+Crucially, this document addresses the advanced implementation details that allow the agent to perform within limits: the deterministic approximation of stochastic battles using expected values, the analysis of the branching factor to justify our forward pruning strategy and the specific logic overrides required to force aggressive behavior in end-game scenarios. We also provide a mapping of these theoretical concepts to their specific implementations in the source code.
+\end{abstract}
+
+\newpage
+
+% Table des matières sur une seule page
+{
+  \setlength{\parskip}{0pt}
+  \tableofcontents
+}
+\newpage
+
+\section{Introduction}
+
+The "Vampires vs. Werewolves" challenge presents a zero-sum, multi-agent environment where players must balance two competing objectives: population growth via the conversion of humans, and population preservation via combat with the enemy species. The game takes place on a grid of size $N \times M$ where movement logic is the primary driver of complexity.
+
+The complexity arises primarily from the movement rules, which allow a player to move any number of groups to any number of adjacent cells simultaneously, provided they do not violate the species-specific constraints. Unlike chess or Go where a player moves one piece at a time, this game allows simultaneous updates to the entire board state. This results in a massive branching factor, making a full game-tree search impossible within the allotted time of 2 seconds. Furthermore, the game introduces stochasticity: battles are deterministic only when the attacker satisfies the condition where attackers are at least 1.5 times more numerous than defenders, becoming probabilistic otherwise.
+
+Our solution, MetaAgent V5.2.68, moves beyond simple reflex agents by implementing a look-ahead search algorithm supported by a robust heuristic framework. The core philosophy of our approach is "Strategic Stability": ensuring the agent makes safe, locally optimal moves while keeping the long-term goal of total domination in view. This report breaks down the agent's logic from the high-level architecture down to specific function implementations.
+
+\section{Architecture overview}
+
+The agent operates on a loop of perception, decision, and action. The architecture is composed of three distinct modules that function hierarchically. This modularity ensures that the code remains maintainable and that logical errors in one layer do not catastrophically affect others.
+
+First, the state manager handles the parsing of TCP packets and maintains the grid representation. Its primary responsibility is to abstract away the network layer's complexities. It is implemented primarily within the \texttt{GameManager} class and the \texttt{GameState} class. A critical function of this layer is handling the coordinate transformation between the server's protocol and the internal logic, which proved to be a significant implementation hurdle.
+
+Second, the strategic layer acts as a high-level supervisor. Before the search begins, this module analyzes the global board state—specifically the ratio of humans to military units—to determine the current "Phase". This sets the weights for the heuristic function, effectively biasing the search towards either economic growth or military aggression. This logic is encapsulated in the \texttt{\_detect\_phase} method of the agent.
+
+Finally, the tactical layer executes the computational core. It utilizes an Alpha-Beta search algorithm to generate valid moves and explore the game tree, optimizing the move sequence based on the weights provided by the strategic layer. This is the most computationally intensive part of the AI, residing in the \texttt{\_search\_best\_moves} and \texttt{\_alpha\_beta} methods.
+
+\section{Algorithmic core}
+
+The heart of MetaAgent V5.2.68 is the search algorithm. Given the real-time constraints, we had to optimize standard algorithms to ensure a valid move is always returned.
+
+\subsection{Minimax with Alpha-Beta pruning}
+To handle the adversarial nature of the game, we assume the opponent plays optimally, constantly trying to minimize our score. We implemented the Minimax algorithm, which explores the game tree to maximize our gain while minimizing the opponent's maximum potential gain.
+
+However, Minimax alone is too slow. We optimized it using Alpha-Beta pruning. The algorithm maintains two values, alpha and beta, which represent the minimum score that the maximizing player is assured of and the maximum score that the minimizing player is assured of, respectively. During the recursive steps within the \texttt{\_alpha\_beta} function, if we discover that the beta value is less than or equal to the alpha value, we stop exploring that branch immediately. This pruning allows us to search deeper within the same time constraints compared to a naive Minimax implementation.
+
+\subsection{Iterative deepening for time management}
+A major constraint of the project is the hard time limit of 2 seconds per turn. A fixed-depth search (e.g., always searching to depth 4) is extremely risky because the branching factor varies wildly depending on the number of active groups. On complex turns with many groups, a fixed-depth search might timeout, resulting in no move being returned and immediate disqualification.
+
+To solve this, we implemented Iterative Deepening in the \texttt{\_search\_best\_moves} method. The agent first performs a complete search at depth 1 to guarantee a valid move exists. If time remains (specifically, if more than 0.3 seconds remain), it performs a search at depth 2, and so on, until depth 4 or time runs out. This ensures that at any moment, we have the "best known move" from the previous completed depth ready to send. This makes the agent robust against lag and complexity spikes.
+
+\subsection{Handling stochasticity: deterministic approximation}
+One of the unique challenges of this project is the probabilistic nature of combat. When an attacker does not have the 1.5x advantage, the outcome is determined by a random variable based on the ratio of forces.
+
+A theoretically pure AI approach would use the \textit{Expectiminimax} algorithm, which introduces "Chance Nodes" into the game tree to calculate the weighted average of all possible outcomes. However, in this game, a single battle can result in dozens of different survivor counts, each creating a new branch. Using Expectiminimax would explode the branching factor and reduce our search depth to very shallow levels, which is strategically blind.
+
+We chose a deterministic approximation approach. In the \texttt{\_resolve\_battle} method of the \texttt{GameState} class, we calculate the outcome using the expected Value. Instead of simulating a die roll, we calculate the theoretical number of survivors based on the probabilities defined in the rules. This allows us to treat the game as deterministic, preserving the efficiency of Alpha-Beta pruning while still guiding the agent toward battles that are statistically favorable in the long run.
+
+\section{The heuristic reward function}
+
+The function \texttt{\_score\_move} evaluates the desirability of a state. We consciously moved away from small, incremental floating-point rewards to a "Tiered Priority System" using large integer magnitudes.
+
+\subsection{The hierarchy of needs}
+The evaluation function is defined as a sum of weighted components. However, unlike standard linear weights, we chose magnitudes that create distinct tiers of importance. This ensures that a lower-priority objective can never override a higher-priority safety constraint, regardless of the quantity.
+
+The first and most critical tier is \textbf{survival}. If a move places a group in a position where the enemy has a decisive 1.5x advantage, the move is penalized with a massive negative score. This acts as a "soft constraint," effectively pruning suicidal moves from the search space unless they are the only option to avoid an even worse fate.
+
+The second tier is \textbf{rule compliance}. The rules state that attempting to convert humans with insufficient units creates a random battle. We penalized this heavily because wasting units on a gamble against neutral humans is rarely optimal.
+
+The third tier is \textbf{combat aggression}. Eliminating an enemy group yields a high positive score. This is prioritized over everything else except survival. We value removing enemy agency from the board higher than increasing our own population.
+
+The fourth tier is \textbf{resource gathering}. Converting humans yields a moderate positive score, scaled by the group size. This is the engine of our growth but is secondary to military engagement.
+
+Finally, the last tier is \textbf{positioning}. We add small values based on the Chebyshev distance to the nearest targets. This serves as a tie-breaker, guiding the agent towards potential targets even when it cannot interact with them in the current turn.
+
+\subsection{strategic weighting justification}
+In early versions of the agent, we used values such as 10 for capturing humans and 50 for killing enemies. This led to a strategic flaw: the AI would often ignore a small enemy group to capture a large human group. While this maximized the immediate score, it was a long-term error because the small enemy group would eventually merge and defeat us. By setting the kill reward to a significantly higher order of magnitude, we strictly enforce the logic that eliminating a threat is worth more than any amount of passive resource gathering.
+
+\section{Strategic phases and behaviors}
+
+A static evaluation function is insufficient for a dynamic game that shifts from harvesting to warfare. We implemented a "Manager" in \texttt{\_detect\_phase} that detects the game phase and adjusts logic overrides accordingly.
+
+\subsection{Harvest phase}
+The Harvest phase is the default state, active when humans are present on the map. In this mode, the search prioritizes moves that capture humans to build up our population. The agent calculates the most efficient paths to human clusters, using the splitting logic (described in Section 6) to maximize the area covered.
+
+\subsection{Hunt phase}
+Once the humans are depleted, the agent shifts to the Hunt phase. In this state, the search ignores human values entirely and focuses purely on minimizing the distance to the enemy and maximizing damage. The positioning heuristic changes to target enemy coordinates specifically.
+
+\subsection{Emergency merge phase}
+We implemented a specific defensive trigger called Emergency merge. This is triggered if we have multiple small groups that are individually threatened by a large enemy force. In this state, detected by \texttt{\_should\_emergency\_merge}, splitting is completely disabled to prevent fragmentation. All groups are routed towards a common centroid, calculated as the weighted average of our positions, to form a large group capable of resisting the enemy.
+
+\subsection{The "Force attack" override}
+During development, we encountered a major issue where the agent was too passive. Even when we possessed superior numbers, the agent would refuse to attack unless it had the guaranteed 1.5x advantage. This often led to stalemates where our agent would chase the enemy indefinitely without engaging, potentially leading to a draw or a loss on timeout.
+
+To fix this, we added the \texttt{endgame\_must\_attack} logic within the scoring function. If the game is in the Hunt phase and we have the population lead, the agent receives a massive artificial bonus for attacking, even if the battle is probabilistic. This forces the agent to take "risky" battles (50/50 odds or better) when we are winning the war of attrition. Algorithmically, this breaks the "horizon effect" where the agent keeps delaying the battle to avoid the risk of unit loss.
+
+\section{Population control and complexity analysis}
+
+One of the most dangerous aspects of this game for an AI is the ability to split groups. A group of units can theoretically split in an exponential number of ways. Allowing the search algorithm to consider every possible split would result in an immediate combinatorial explosion.
+
+\subsection{Splitting logic}
+We solved this by removing splitting from the general search space and creating specific "Split Maneuvers". The agent only considers splitting in specific scenarios, handled by the \texttt{\_try\_3\_way\_split} and \texttt{\_try\_2\_way\_split} functions. Instead of random splits, the agent scans the 8 directions around the group and identifies clusters of humans. It proposes a split only if the resulting sub-groups will have a minimum size defined as \texttt{MIN\_SPLIT\_UNITS}. This heuristic ensures that we do not fragment our forces into uselessly small units that would be easy prey for the opponent.
+
+\subsection{Complexity analysis and pruning}
+To justify our architectural choices, we must look at the branching factor. In a simplified model where each group can move to 8 adjacent cells or stay put, the branching factor grows exponentially with the number of groups. With the maximum allowed groups set to 4 via our constant \texttt{MAX\_GROUPS}, a standard Minimax search to depth 4 would explore an astronomical number of nodes, far beyond what can be computed in 2 seconds.
+
+To make the search feasible, we apply forward pruning. In the function \\ \texttt{\_generate\_all\_move\_combinations}, we generate all possible moves but strictly limit the number of candidates passed to the Alpha-Beta search. We sort the moves by their heuristic score and keep only the top candidates (defined as \texttt{TOP\_N\_MOVES}). This drastic reduction in the search space is what allows our Python-based agent to reach significant depths and play tactically without timing out.
+
+\section{Implementation challenges}
+
+\subsection{Coordinate system mismatch}
+A critical technical hurdle was the discrepancy between the server's protocol and Python's array indexing. The server uses Cartesian coordinates where the first value is the column and the second is the row. However, the Numpy library, which we used for grid representation, uses Matrix indexing.
+
+Our agent initially confused these, leading to "Illegal Move" disqualifications on rectangular maps. We encapsulated the fix in the communication layer \texttt{GameManager}. By strictly separating these definitions, the core logic operates entirely on internal row/column coordinates and never interacts with the server's coordinate system directly.
+
+\subsection{The oscillation penalty}
+During testing, we observed the agent oscillating between two safe cells when no targets were immediately nearby. This wasted valuable turns and allowed the opponent to gain ground. To counter this, we implemented a history queue in the \texttt{\_group\_history} dictionary.
+
+In the scoring function, if the agent attempts to move to a cell present in its recent history, a penalty is applied. This negative feedback loop forces the agent to break cycles and explore new areas of the map, effectively implementing a rudimentary form of Tabu Search for positioning.
+
+\section{Code structure and empirical validation}
+
+\subsection{Code mapping}
+To facilitate the evaluation of our source code, the following table maps the algorithmic concepts discussed in this report to their specific implementation in the provided Python file `MetaAgentV5\_2\_68.py`.
+
+\begin{table}[H]
+\centering
+\begin{tabular}{ll}
+\toprule
+\textbf{Algorithmic concept} & \textbf{Function / Class implementation} \\
+\midrule
+Alpha-Beta search & \texttt{MetaAgentV5\_2\_68.\_alpha\_beta} \\
+Heuristic evaluation & \texttt{MetaAgentV5\_2\_68.\_score\_move} \\
+Phase detection & \texttt{MetaAgentV5\_2\_68.\_detect\_phase} \\
+Battle resolution & \texttt{GameState.\_resolve\_battle} \\
+Splitting heuristics & \texttt{MetaAgentV5\_2\_68.\_try\_3\_way\_split} \\
+Forward pruning & \texttt{MetaAgentV5\_2\_68.\_generate\_all\_move\_combinations} \\
+Protocol management & \texttt{GameManager.update\_game\_state} \\
+Time management & \texttt{MetaAgentV5\_2\_68.\_search\_best\_moves} \\
+\bottomrule
+\end{tabular}
+\caption{Mapping of algorithms to source code functions}
+\label{tab:code_mapping}
+\end{table}
+
+\subsection{Empirical validation results}
+To rigorously validate our architectural choices, we implemented a secondary agent based on Monte Carlo Tree Search (MCTS) to serve as a comparative benchmark against our Alpha-Beta implementation. We conducted a series of automated head-to-head matches between the two architectures.
+
+\textbf{MCTS vs. Alpha-Beta Comparison:} The Alpha-Beta agent (MetaAgent) consistently outperformed the MCTS prototype during our internal tournaments. We observed that the strict 2-second time limit prevented the MCTS algorithm from performing a sufficient number of simulations to handle the game's massive branching factor effectively. The MCTS agent often played too passively or failed to identify tactical traps that the Alpha-Beta search detected immediately.
+
+\textbf{Iterative Refinement (V5.2.68):} Based on these results, we decided to concentrate all development efforts on optimizing the Alpha-Beta framework rather than pursuing MCTS. This focus allowed us to implement specific improvements such as the heuristic splitting and the oscillation penalty. The current version, V5.2.68, represents the culmination of this iterative process, where each version corrected weaknesses identified during matches against previous iterations.
+
+\textbf{Stability:} The agent completed 100\% of the matches without crashing or timing out. The safety margin defined in \texttt{MIN\_SEARCH\_TIME} proved sufficient to handle network overhead.
+
+\textbf{Search depth:} Contrary to intuition, deeper search depths ($d > 4$) were observed to degrade the agent's win rate during specific test scenarios. We identified a phenomenon of "strategic paralysis" where the agent, seeing too far into the future, prioritized the avoidance of distant, low-probability threats over immediate gains. Consequently, the \texttt{MAX\_SEARCH\_DEPTH} was empirically capped to balance tactical look-ahead with aggressive opportunism.
+
+\section{Conclusion}
+
+MetaAgent V5.2.68 represents a robust solution to the "Vampires vs. Werewolves" challenge. By combining a rigid Strategic FSM with a flexible, heuristically guided Alpha-Beta search, we maximize our performance within the restrictive 2-second time limit.
+
+The development process highlighted the importance of practical optimizations over theoretical purity. The decision to use Forward Pruning and Expected Values for combat, rather than a full Expectiminimax search, was the decisive factor allowing our agent to "see" further into the future than a standard implementation would allow. The key innovations—Tiered Rewards, Iterative Deepening, and Heuristic Splitting—allow the agent to exhibit complex behaviors like fleeing from superior forces or coordinating probabilistic attacks in the endgame, fulfilling the project's goal of creating an AI that is strategic, not just reactive.
+
+\end{document}
